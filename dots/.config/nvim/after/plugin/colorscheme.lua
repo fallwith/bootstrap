@@ -29,10 +29,10 @@ local schemes = {
   -- "zzz",
   -- "stone-base",
   -- "stone-dark",
-  "lytmode", -- favored
-  "lytmode",
-  "lytmode",
-  "lytmode",
+  -- "lytmode", -- favored
+  -- "lytmode",
+  -- "lytmode",
+  -- "lytmode",
   -- "ymir",
   -- "juliana", -- favored
   -- "juliana",
