@@ -11,6 +11,7 @@ brew 'agent-browser' if working?
 # brew 'bash'
 brew 'bat'
 # brew 'chruby', args: ['HEAD']
+brew 'circleci' if working?
 brew 'cmake'
 # brew 'cmatrix'
 brew 'colima' if working?
