@@ -83,6 +83,14 @@ replies, Slack, docs, and identifiers in code.
   may not exist in the code.
 - **Renaming an existing identifier is its own change**, with its own
   justification. Never a side effect of editing nearby code.
+- **Never write a literal that duplicates a constant.** If a value has a
+  constant (`Order::STATUS_PAID`, `ALLOWED_ROLES`), reference it -- in
+  code and in specs alike. A copied literal goes stale silently when the
+  constant changes.
+  - **The one exception is a wire pin.** Where a value is a contract with
+    another repo or client, exactly one spec example asserts the literal,
+    so a rename that breaks the consumer fails a spec. Everything else
+    uses the constant.
 
 ### Explaining code and systems
 - Simple Technical English: short sentences, one idea per sentence.
