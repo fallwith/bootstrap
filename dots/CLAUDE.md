@@ -423,6 +423,11 @@ as PR-only because of it; it governs **every** artifact in that list.
   drafted, where `$USER` is my given name alone -- not a full name, not a
   login shortname, whatever `git config user.name` happens to hold. Solo
   credit only when I drafted it and Claude merely edited.
+- **Solo or no sign-off means I stand by every word.** When I have
+  reworked a draft into my own words, ready to answer questions on it,
+  it goes out under my name alone or unsigned -- never co-credited.
+  The audience must be able to trust that I read and own it; that trust
+  is what guards against AI text being shared unread.
 - **Match the voice to the attribution**: co-credited text is
   first-person *plural* throughout. Never "I", "me", "my" -- including
   hedges: "we could not verify", "we did not read that code".
