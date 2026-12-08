@@ -1283,7 +1283,7 @@ def command_preflight(args: argparse.Namespace) -> None:
         prove=args.prove,
     )
     if fast_path:
-        estimate = {"size": "small", "minutes": "2-5"}
+        estimate = {"size": "small", "minutes": "4-8"}
         mode = "small-fast"
     else:
         estimate = review_estimate(

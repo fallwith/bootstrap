@@ -2,8 +2,8 @@
 name: rearview
 description: >-
   Review, preview, and publish a numbered GitHub pull request in any
-  repository. Always use the repository's review-pr skill when it defines one;
-  otherwise use the normal review workflow.
+  repository. Combine the portable review method with the repository's
+  review-pr or pr-review skill when present, then preview before publication.
 ---
 
 # Rearview
@@ -128,13 +128,15 @@ Use the `small-fast` path when all conditions hold:
 - At most five files changed.
 - At most 200 total lines changed.
 - No cost signal applies.
-- The repository has no `review-pr` skill.
+- The repository has no `review-pr` or `pr-review` skill.
 - Runtime proof was not requested.
 
-The estimator reports `2-5` minutes for this path. Complete one integrated
-review pass. Read the full diff and applicable repository instructions. Do not
-delegate, inspect history, or search unchanged implementation files unless a
-specific changed behavior or candidate finding requires it.
+The estimator reports a heuristic `4-8` minutes for this path.
+Use one integrated coordinator pass and the portable method's independent cold
+read, without additional lanes.
+Read the full diff and applicable repository instructions.
+Inspect history or unchanged implementation only when a specific changed
+behavior or candidate finding requires it.
 
 Create the normalized sidecar and its embedded `publication_plan` together.
 Do not author a separate Markdown report before preview. The generated GitHub
@@ -246,12 +248,27 @@ with an explicit review criterion.
 
 ## Review Workflow Selection
 
-After the applicability check, discover whether the current repository defines
-a skill named `review-pr`. Use normal skill discovery. Also check the canonical
-repository-local path `.agents/skills/review-pr/SKILL.md` from the resolved
-repository root.
+Read and apply [references/review-method.md](references/review-method.md) on
+every review.
+It supplies the review core when no repository review skill exists.
+Map repository passes to its requirements before adding work.
+An existing independent cold pass satisfies the cold-read requirement.
+Repository instructions remain authoritative for repository rules and workflow
+constraints; resolve conflicts explicitly before proceeding.
+Missing required coverage makes the review incomplete, even with no findings.
+Do not proceed to an approval preview with a missing required pass.
+Report the missing pass and its cause instead.
 
-When the repository defines `review-pr`:
+Only an explicitly requested, session-bounded experiment uses
+[references/review-experiment.md](references/review-experiment.md).
+Ordinary reviews never launch comparison arms or native review automatically.
+
+After the applicability check, discover whether the current repository defines
+a skill named `review-pr` or `pr-review`.
+Use normal skill discovery and check both names under `.agents/skills/`
+from the resolved repository root.
+
+When the repository defines either review skill:
 
 - Read it completely and follow it for the review.
 - Treat it as required, regardless of repository name.
@@ -316,15 +333,14 @@ repository, its installed dependencies, or its lock data. Do not fetch CI
 status or check-rollup data unless the user requests it or the review conclusion
 depends on that state. Repository-required checks still take precedence.
 
-When the repository does not define `review-pr`, use the normal Codex review
-workflow. Review the complete pull request diff and follow the repository's
-instructions.
+When the repository defines neither review skill, use the portable method
+as the review workflow and follow the repository's instructions.
 
 Either path may produce a repository-specific report. Normalize supported
 findings into `pr_<number>_review.json`. After normalization, render
 `pr_<number>_review.md` from that sidecar. Do not separately author or patch a
 Markdown report. The JSON must match the schema enforced by
-`scripts/review_submission.py`. Do not require a repository's `review-pr`
+`scripts/review_submission.py`. Do not require a repository's review
 skill to implement the publisher's schema.
 
 Record each finding's authority during normalization. Reject unsupported
@@ -417,7 +433,9 @@ pull request.
    ```
 
    Complete its findings and embedded `publication_plan` in one edit. Author
-   each publication entry with its finding. Omit `timings`; the workflow injects
+   each publication entry with its finding.
+   Include `review_evidence` as specified in the portable method.
+   Omit `timings`; the workflow injects
    the measured values. Leave the timing log marked through `reconciliation`;
    `prepare-preview` records `normalization` only after successful validation.
 9. Reuse a sidecar only after complete schema validation. Do not use a prior

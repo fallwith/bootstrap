@@ -306,7 +306,7 @@ class RearviewWorkflowTest(unittest.TestCase):
         with redirect_stdout(output):
             args.handler(args)
 
-        self.assertIn("estimate_minutes=2-5", output.getvalue())
+        self.assertIn("estimate_minutes=4-8", output.getvalue())
         self.assertIn("mode=small-fast", output.getvalue())
         self.assertIn("checkpoint_minutes=5", output.getvalue())
 

@@ -120,6 +120,26 @@ The shorthand does not apply as part of a longer response.
 If the pull request advances after approval, Rearview invalidates the approval,
 reviews the new head completely, and presents a new gate.
 
+## Review method
+
+The [portable review method](references/review-method.md) applies to every review.
+It challenges expected results, follows newly reached code, and requires one
+independent cold read.
+Repository review passes can satisfy its requirements without duplicate work.
+It supplies the review core when a repository has no review skill.
+The local report records pass completion, expected outcomes, candidate
+dispositions, and coverage gaps.
+Missing coverage is reported even when there are no findings.
+
+The optional [experiment protocol](references/review-experiment.md) compares
+methods, including a native Codex review candidate, within the current session.
+Native review is not an automatic extra pass.
+Historical findings and private case material stay outside this shared skill.
+
+Continue using `rearview owner/repository 123`.
+Experiments require an explicit request and end within that session.
+They never enable comparisons on future reviews or automatic publication.
+
 ## Configuration
 
 Example:

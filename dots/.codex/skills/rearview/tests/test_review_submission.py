@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+from copy import deepcopy
 import importlib.util
 import io
 import json
@@ -97,7 +98,170 @@ def plan(
     }
 
 
+def review_evidence() -> dict:
+    return {
+        "version": 1,
+        "instruction_revision": "sha256:1138",
+        "model": "review-model",
+        "reasoning_effort": "high",
+        "cli_version": "0.174.0",
+        "passes": [{"name": "cold-read", "status": "complete", "artifact": "cold-read.md"}],
+        "expected_outcomes": ["Two memberships yield two students."],
+        "candidates": [
+            {"claim": "The gate permits escape.", "disposition": "retained", "evidence": "gate.py:10"},
+            {"claim": "The caller omits a guard.", "disposition": "disproved", "evidence": "caller.py:20"},
+            {"claim": "An existing thread covers escape.", "disposition": "duplicate", "evidence": "thread 42"},
+            {"claim": "The remote consumer rejects null.", "disposition": "unverified", "evidence": "Unavailable."},
+        ],
+        "coverage_gaps": [],
+    }
+
+
 class ReviewSubmissionTest(unittest.TestCase):
+    def test_review_evidence_is_optional_and_valid_evidence_is_preserved(self) -> None:
+        legacy = sidecar()
+        self.assertNotIn("review_evidence", review_submission.validate_sidecar(legacy))
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        self.assertEqual(value, review_submission.validate_sidecar(value))
+
+    def test_review_evidence_rejects_invalid_shapes_and_values(self) -> None:
+        invalid = [None, [], {}, {**review_evidence(), "extra": "unexpected"}]
+        for key in ("version", "instruction_revision", "model", "reasoning_effort", "cli_version",
+                    "passes", "expected_outcomes", "candidates", "coverage_gaps"):
+            value = review_evidence()
+            del value[key]
+            invalid.append(value)
+        for key, replacements in {
+            "version": [True, "1", 2],
+            "instruction_revision": [None, " "],
+            "model": [[], ""],
+            "reasoning_effort": [False, " "],
+            "cli_version": [1, ""],
+            "passes": [None, [], ["cold-read"], [{"name": "cold-read"}]],
+            "expected_outcomes": [None, [1]],
+            "candidates": [None, ["claim"], [{"claim": "escape"}]],
+            "coverage_gaps": [None, [False]],
+        }.items():
+            invalid.extend({**review_evidence(), key: replacement} for replacement in replacements)
+        for field, key, replacements in (
+            ("passes", "name", ["", 1]),
+            ("passes", "status", ["skipped", [], ""]),
+            ("passes", "artifact", ["", None]),
+            ("candidates", "claim", ["", None]),
+            ("candidates", "disposition", ["dropped", [], ""]),
+            ("candidates", "evidence", [" ", None]),
+        ):
+            for replacement in replacements:
+                value = review_evidence()
+                value[field][0][key] = replacement
+                invalid.append(value)
+        for field in ("passes", "candidates"):
+            value = review_evidence()
+            value[field][0]["extra"] = True
+            invalid.append(value)
+        for index in range(len(review_evidence()["candidates"])):
+            value = review_evidence()
+            value["candidates"][index]["evidence"] = " "
+            invalid.append(value)
+        value = review_evidence()
+        value["passes"].append(deepcopy(value["passes"][0]))
+        invalid.append(value)
+        for index, evidence in enumerate(invalid):
+            with self.subTest(case=index):
+                value = sidecar()
+                value["review_evidence"] = evidence
+                with self.assertRaises(review_submission.ValidationError):
+                    review_submission.validate_sidecar(value)
+
+    def test_report_renders_review_evidence_without_publishing_candidates(self) -> None:
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        validated = review_submission.validate_sidecar(value)
+        rendered = review_submission.report_text(validated)
+        for expected in ("## Review evidence", "sha256:1138", "review-model", "high", "0.174.0",
+                         "cold-read", "complete", "cold-read.md", "Two memberships yield two students."):
+            self.assertIn(expected, rendered)
+        for candidate in value["review_evidence"]["candidates"]:
+            for key in ("claim", "disposition", "evidence"):
+                self.assertIn(candidate[key], rendered)
+            self.assertNotIn(candidate["claim"], review_submission.preview_text(validated, plan()))
+        self.assertEqual(review_submission.submission(sidecar(), plan()),
+                         review_submission.submission(validated, plan()))
+
+    def test_report_accepts_empty_outcomes_and_candidates_without_inventing_coverage(self) -> None:
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        value["review_evidence"]["expected_outcomes"] = []
+        value["review_evidence"]["candidates"] = []
+        validated = review_submission.validate_sidecar(value)
+        rendered = review_submission.report_text(validated)
+        self.assertIn("### Expected outcomes\n\n- None recorded.", rendered)
+        self.assertIn("### Candidate dispositions\n\n- None recorded.", rendered)
+        self.assertIn("### Coverage gaps\n\n- None recorded.", rendered)
+        self.assertIn("Recorded method passes complete", rendered)
+
+    def test_incomplete_method_coverage_is_explicit_without_changing_review_event(self) -> None:
+        for incomplete_pass, gap in ((True, False), (False, True), (True, True)):
+            with self.subTest(incomplete_pass=incomplete_pass, gap=gap):
+                value = sidecar()
+                value["findings"] = []
+                value["review_evidence"] = review_evidence()
+                value["review_evidence"]["candidates"] = []
+                if incomplete_pass:
+                    value["review_evidence"]["passes"][0]["status"] = "incomplete"
+                if gap:
+                    value["review_evidence"]["coverage_gaps"] = ["Consumer source was unavailable."]
+                validated = review_submission.validate_sidecar(value)
+                rendered = review_submission.report_text(validated)
+                self.assertIn("Method coverage incomplete", rendered)
+                self.assertNotIn("Recorded method passes complete", rendered)
+                self.assertNotIn("Not verified: nothing material", rendered)
+                if gap:
+                    self.assertIn("Consumer source was unavailable.", rendered)
+                candidate = plan()
+                candidate["comments"] = []
+                self.assertEqual("APPROVE", review_submission.event_for(validated, candidate))
+
+    def test_unverified_candidate_prevents_a_clean_report_despite_complete_passes(self) -> None:
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        validated = review_submission.validate_sidecar(value)
+        rendered = review_submission.report_text(validated)
+        self.assertIn("cold-read: complete", rendered)
+        self.assertIn("### Coverage gaps\n\n- None recorded.", rendered)
+        self.assertIn("Method coverage incomplete", rendered)
+        self.assertNotIn("Recorded method passes complete", rendered)
+        self.assertNotIn("Not verified: nothing material", rendered)
+
+    def test_incomplete_method_pass_blocks_preview_and_submission(self) -> None:
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        value["review_evidence"]["passes"][0]["status"] = "incomplete"
+        validated = review_submission.validate_sidecar(value)
+        for operation in (review_submission.submission, review_submission.preview_text):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaisesRegex(review_submission.ValidationError, "incomplete.*cold-read"):
+                    operation(validated, plan())
+
+    def test_preview_discloses_evidence_gaps_without_publishing_candidate_claims(self) -> None:
+        value = sidecar()
+        value["review_evidence"] = review_evidence()
+        value["review_evidence"]["coverage_gaps"] = ["Consumer source was unavailable."]
+        validated = review_submission.validate_sidecar(value)
+        for gap in (True, False):
+            with self.subTest(explicit_gap=gap):
+                if not gap:
+                    validated["review_evidence"]["coverage_gaps"] = []
+                preview = review_submission.preview_text(validated, plan())
+                self.assertIn("Not verified: method coverage incomplete", preview)
+                self.assertNotIn("Not verified: nothing material", preview)
+                if gap:
+                    self.assertIn("Consumer source was unavailable.", preview)
+                self.assertNotIn("The remote consumer rejects null.", preview)
+                self.assertEqual(review_submission.submission(sidecar(), plan()),
+                                 review_submission.submission(validated, plan()))
+
     def reply_plan(self, anchor="discussion_r42") -> dict:
         value = plan()
         value["comments"] = []

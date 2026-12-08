@@ -109,6 +109,41 @@ def validate_lane_results(value: Any, label: str) -> None:
         require_nonempty_string(item["reason"], f"{label}[{index}].reason")
 
 
+def validate_review_evidence(value: Any) -> None:
+    label = "sidecar.review_evidence"
+    require_type(value, dict, label)
+    require_exact_keys(value, {
+        "version", "instruction_revision", "model", "reasoning_effort", "cli_version",
+        "passes", "expected_outcomes", "candidates", "coverage_gaps",
+    }, label)
+    require_type(value["version"], int, f"{label}.version")
+    if value["version"] != 1:
+        fail(f"{label}.version must be 1")
+    for key in ("instruction_revision", "model", "reasoning_effort", "cli_version"):
+        require_nonempty_string(value[key], f"{label}.{key}")
+    for key in ("expected_outcomes", "coverage_gaps"):
+        require_string_list(value[key], f"{label}.{key}")
+    for key, fields, status_key, statuses in (
+        ("passes", {"name", "status", "artifact"}, "status", {"complete", "incomplete"}),
+        ("candidates", {"claim", "disposition", "evidence"}, "disposition",
+         {"retained", "disproved", "duplicate", "unverified"}),
+    ):
+        require_type(value[key], list, f"{label}.{key}")
+        for index, item in enumerate(value[key]):
+            item_label = f"{label}.{key}[{index}]"
+            require_type(item, dict, item_label)
+            require_exact_keys(item, fields, item_label)
+            for field in fields:
+                require_nonempty_string(item[field], f"{item_label}.{field}")
+            if item[status_key] not in statuses:
+                fail(f"{item_label}.{status_key} must be one of {sorted(statuses)}")
+    names = [item["name"] for item in value["passes"]]
+    if not names:
+        fail(f"{label}.passes must not be empty")
+    if len(names) != len(set(names)):
+        fail(f"{label}.passes contains duplicate names")
+
+
 def validate_timings(value: Any, label: str) -> None:
     require_type(value, list, label)
     phases: list[str] = []
@@ -313,6 +348,8 @@ def validate_sidecar(data: Any) -> dict[str, Any]:
     validate_lane_results(data["lanes_skipped"], "sidecar.lanes_skipped")
     validate_lane_results(data["lanes_failed"], "sidecar.lanes_failed")
     validate_timings(data["timings"], "sidecar.timings")
+    if "review_evidence" in data:
+        validate_review_evidence(data["review_evidence"])
     if "timing_warnings" in data:
         require_string_list(data["timing_warnings"], "sidecar.timing_warnings")
         for index, warning in enumerate(data["timing_warnings"]):
@@ -688,6 +725,10 @@ def review_body(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
 
 
 def submission(sidecar: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    incomplete = [item["name"] for item in sidecar.get("review_evidence", {}).get("passes", [])
+                  if item["status"] != "complete"]
+    if incomplete:
+        fail(f"cannot publish with incomplete method passes: {', '.join(incomplete)}")
     return {
         "commit_id": sidecar["head_commit"],
         "body": attributed(
@@ -754,6 +795,15 @@ def publication_digest(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
 def markdown_fence(value: str) -> str:
     longest = max((len(match.group(0)) for match in re.finditer(r"`+", value)), default=0)
     return "`" * max(3, longest + 1)
+
+
+def method_coverage_incomplete(sidecar: dict[str, Any]) -> bool:
+    evidence = sidecar.get("review_evidence")
+    return evidence is not None and (
+        bool(evidence["coverage_gaps"])
+        or any(item["status"] != "complete" for item in evidence["passes"])
+        or any(item["disposition"] == "unverified" for item in evidence["candidates"])
+    )
 
 
 def preview_text(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
@@ -850,7 +900,11 @@ def preview_text(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
     if sidecar["not_verified"]:
         for caveat in sidecar["not_verified"]:
             lines.append(f"- Not verified: {caveat}")
-    else:
+    if method_coverage_incomplete(sidecar):
+        lines.append("- Not verified: method coverage incomplete; see the local review report.")
+        for gap in sidecar["review_evidence"]["coverage_gaps"]:
+            lines.append(f"- Not verified: {gap}")
+    elif not sidecar["not_verified"]:
         lines.append("- Not verified: nothing material.")
     for caveat in plan["additional_caveats"]:
         lines.append(f"- {caveat}")
@@ -929,6 +983,35 @@ def report_text(sidecar: dict[str, Any]) -> str:
     if sidecar["design_context"]:
         lines.append(f"- Design context: {sidecar['design_context']}")
 
+    evidence = sidecar.get("review_evidence")
+    method_incomplete = method_coverage_incomplete(sidecar)
+    if evidence is not None:
+        lines.extend([
+            "", "## Review evidence", "",
+            f"- Evidence version: {evidence['version']}",
+            f"- Instruction revision: `{evidence['instruction_revision']}`",
+            f"- Model: `{evidence['model']}`",
+            f"- Reasoning effort: `{evidence['reasoning_effort']}`",
+            f"- CLI version: `{evidence['cli_version']}`",
+            "- Method coverage incomplete." if method_incomplete else "- Recorded method passes complete.",
+            "", "### Passes", "",
+        ])
+        for item in evidence["passes"]:
+            lines.append(f"- {item['name']}: {item['status']}; artifact: `{item['artifact']}`")
+        lines.extend(["", "### Expected outcomes", ""])
+        lines.extend(f"- {item}" for item in evidence["expected_outcomes"])
+        if not evidence["expected_outcomes"]:
+            lines.append("- None recorded.")
+        lines.extend(["", "### Candidate dispositions", ""])
+        for item in evidence["candidates"]:
+            lines.append(f"- {item['disposition']}: {item['claim']} Evidence: {item['evidence']}")
+        if not evidence["candidates"]:
+            lines.append("- None recorded.")
+        lines.extend(["", "### Coverage gaps", ""])
+        lines.extend(f"- {item}" for item in evidence["coverage_gaps"])
+        if not evidence["coverage_gaps"]:
+            lines.append("- None recorded.")
+
     lines.extend(["", "## Verification", ""])
     if sidecar["tests_run"]:
         for test in sidecar["tests_run"]:
@@ -938,6 +1021,8 @@ def report_text(sidecar: dict[str, Any]) -> str:
     if sidecar["not_verified"]:
         for caveat in sidecar["not_verified"]:
             lines.append(f"- Not verified: {caveat}")
+    elif method_incomplete:
+        lines.append("- Not verified: method coverage incomplete; see review evidence.")
     else:
         lines.append("- Not verified: nothing material.")
 
