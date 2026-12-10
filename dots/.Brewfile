@@ -11,6 +11,7 @@ brew 'agent-browser' if working?
 # brew 'bash'
 brew 'bat'
 # brew 'chruby', args: ['HEAD']
+brew 'cfn-lint' if working?
 brew 'circleci' if working?
 brew 'cmake'
 # brew 'cmatrix'
@@ -58,6 +59,7 @@ brew 'imagemagick'
 # brew 'jmeter', args: ['with-plugins']
 brew 'jq'
 brew 'k9s' if working?
+brew 'kubeconform' if working?
 brew 'kubernetes-cli' if working?
 # brew 'kubernetes-helm'
 brew 'kubeseal' if working?
