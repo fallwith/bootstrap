@@ -384,6 +384,9 @@ retell the work.
   before publishing.
 - **Pre-empt objections with settled decisions, not open questions.** A
   list of unresolved questions reads as grasping and invites churn.
+- **No "CI passes" item in a testing checklist.** CI passing is a given for
+  every PR, so the box adds nothing, and left unticked it reads as an
+  outstanding step. List only the verification actually performed.
 - **Keep the description current with the code delivered.** After every
   push that changes what the PR does or how it is tested, update the
   body in the same step -- counts, file bullets, test checklist.
