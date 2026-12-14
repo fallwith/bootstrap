@@ -105,6 +105,11 @@ Review reports and previews remain under the configured artifact root.
 
 The normal interaction is one publication gate. The gate shows the reviewed
 commit, event recommendation, comment count, inline locations, and preview.
+Immediately above those details, a compact header identifies the repository,
+PR number, title, author's GitHub handle, and PR URL.
+The header appears in the same message as the publication choices.
+Title and handle reads remain subject to the installed privacy policy;
+prohibited fields are labeled `unavailable (privacy policy)`.
 Reply with a publication decision, a stop request, or unambiguous revisions.
 `Publish` and `Publish all` authorize the review and every previewed reply.
 `Review only` authorizes the review and explicitly excludes every reply.
