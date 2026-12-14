@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""List GitHub PRs needing your review and launch Rearview in Ghostty tabs."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+
+QUERY = 'is:pr -state:closed -state:merged archived:false'
+PR_URL = re.compile(r'https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)')
+REVIEW_QUERY = '''query($owner: String!, $name: String!, $number: Int!, $before: String) {
+    repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+            state
+            headRefOid
+            reviews(last: 100, before: $before) {
+                nodes { viewerDidAuthor state submittedAt commit { oid } }
+                pageInfo { hasPreviousPage startCursor }
+            }
+        }
+    }
+}'''
+APPLE_SCRIPT = '''on run argv
+    tell application "Ghostty"
+        activate
+        set win to missing value
+        if (count of windows) > 0 then set win to front window
+        repeat with i from 2 to (count of argv) by 2
+            set cfg to new surface configuration
+            set initial working directory of cfg to item 1 of argv
+            set command of cfg to item i of argv
+            set wait after command of cfg to true
+            if win is missing value then
+                set win to new window with configuration cfg
+                set reviewTab to selected tab of win
+            else
+                set reviewTab to new tab in win with configuration cfg
+            end if
+            set name override of reviewTab to item (i + 1) of argv
+        end repeat
+    end tell
+end run
+'''
+
+
+class InboxError(Exception):
+    pass
+
+
+def fetch_queue():
+    pull_requests = {}
+    for review_filter in ['review-requested:@me', 'reviewed-by:@me', 'assignee:@me']:
+        for pull_request in search_pull_requests(f'{QUERY} {review_filter}'):
+            pull_requests[pull_request['url']] = pull_request
+    eligible = []
+    ordered = sorted(pull_requests.values(), key=lambda record: record['updatedAt'], reverse=True)
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        reasons = executor.map(review_reason, (pull_request['url'] for pull_request in ordered))
+        for pull_request, reason in zip(ordered, reasons):
+            if reason:
+                eligible.append({**pull_request, 'reason': reason})
+    return eligible
+
+
+def search_pull_requests(query):
+    pull_requests = []
+    total = None
+    for page_number in range(1, 11):
+        result = subprocess.run([
+            'gh', 'api', '--hostname', 'github.com', '--method', 'GET', 'search/issues',
+            '-f', f'q={query}', '-f', 'sort=updated', '-f', 'order=desc',
+            '-f', 'per_page=100', '-f', f'page={page_number}',
+            '--jq', '{total_count, incomplete_results, '
+            'pull_requests: [.items[] | {url: .html_url, title, author: .user.login, updatedAt: .updated_at}]}',
+        ], check=True, capture_output=True, text=True)
+        page = json.loads(result.stdout)
+        if page['incomplete_results'] or page['total_count'] > 1000:
+            raise InboxError('GitHub returned an incomplete queue. No reviews launched.')
+        if total is not None and total != page['total_count']:
+            raise InboxError('The queue changed during pagination. Run again.')
+        total = page['total_count']
+        pull_requests.extend(page['pull_requests'])
+        urls = [pull_request['url'] for pull_request in pull_requests]
+        if len(set(urls)) != len(urls) or len(urls) > total:
+            raise InboxError('The queue changed during pagination. Run again.')
+        if len(urls) == total:
+            break
+        if len(page['pull_requests']) != 100:
+            raise InboxError('GitHub returned a partial page. Run again.')
+    else:
+        raise InboxError('GitHub returned an incomplete queue. No reviews launched.')
+    return pull_requests
+
+
+def review_reason(url):
+    repository, number = review_identity(url)
+    owner, name = repository.split('/')
+    cursor = None
+    head = None
+    latest = None
+    latest_decision = None
+    while True:
+        command = [
+            'gh', 'api', '--hostname', 'github.com', 'graphql', '-f', f'query={REVIEW_QUERY}',
+            '-f', f'owner={owner}', '-f', f'name={name}', '-F', f'number={number}',
+            '--jq', '.data.repository.pullRequest',
+        ]
+        if cursor:
+            command.extend(['-f', f'before={cursor}'])
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        pull_request = json.loads(result.stdout)
+        if not pull_request:
+            raise InboxError('GitHub did not return pull request review metadata.')
+        if pull_request['state'] != 'OPEN':
+            return None
+        if head is not None and head != pull_request['headRefOid']:
+            raise InboxError('A pull request changed during review pagination. Run again.')
+        head = pull_request['headRefOid']
+        for review in pull_request['reviews']['nodes']:
+            if review['viewerDidAuthor'] and review['state'] != 'PENDING' and review['submittedAt']:
+                if latest is None or review['submittedAt'] > latest['submittedAt']:
+                    latest = review
+                if review['state'] in ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']:
+                    if latest_decision is None or review['submittedAt'] > latest_decision['submittedAt']:
+                        latest_decision = review
+        page_info = pull_request['reviews']['pageInfo']
+        if not page_info['hasPreviousPage']:
+            break
+        before = page_info['startCursor']
+        if not before or before == cursor:
+            raise InboxError('GitHub returned incomplete review pagination. Run again.')
+        cursor = before
+    if latest is None:
+        return 'not yet reviewed'
+    if latest_decision is None or latest_decision['state'] != 'CHANGES_REQUESTED':
+        return None
+    if not latest['commit']:
+        raise InboxError(f'{repository} #{number}: GitHub did not return the reviewed commit.')
+    if latest['commit']['oid'] != head:
+        return 'head changed since review'
+    return None
+
+
+def review_identity(url):
+    match = PR_URL.fullmatch(url)
+    if not match:
+        raise InboxError('GitHub returned an unexpected pull request URL.')
+    return match.groups()
+
+
+def review_command(url, fish):
+    repository, number = review_identity(url)
+    return shlex.join([fish, '-ic', f'rearview {repository} {number}'])
+
+
+def select_rows(selection, count):
+    if selection.strip() == 'all':
+        return list(range(count))
+    if not selection.strip():
+        return []
+    try:
+        rows = {int(value) - 1 for value in selection.split()}
+    except ValueError:
+        raise InboxError('Enter row numbers separated by spaces, all, or Enter to quit.') from None
+    if any(row < 0 or row >= count for row in rows):
+        raise InboxError(f'Choose row numbers from 1 to {count}.')
+    return sorted(rows)
+
+
+def launch(urls, fish, directory):
+    arguments = ['osascript', '-', str(directory)]
+    for url in urls:
+        repository, number = review_identity(url)
+        arguments.extend([review_command(url, fish), f'{repository} #{number}'])
+    try:
+        subprocess.run(arguments, input=APPLE_SCRIPT, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError:
+        raise InboxError(
+            'Ghostty automation failed. Check macOS Automation permission and Ghostty AppleScript support. '
+            'Some tabs may already be open.') from None
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        'Without flags, choose rows interactively. Noninteractive input only lists the queue. '
+        'Each launch creates new tabs; rerunning can start duplicate reviews.'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--list', action='store_true', help='list the queue without launching')
+    mode.add_argument('--all', action='store_true', help='launch every queued review without prompting')
+    mode.add_argument('--dry-run', action='store_true', help='print all review commands without launching')
+    args = parser.parse_args(arguments)
+    pull_requests = fetch_queue()
+    urls = [pull_request['url'] for pull_request in pull_requests]
+    for index, pull_request in enumerate(pull_requests, start=1):
+        url = pull_request['url']
+        repository, number = review_identity(url)
+        author = f'@{pull_request["author"]}' if pull_request['author'] else 'author unavailable'
+        print(f'{index:>3}  {repository} #{number}  {author} -- {pull_request["title"]}')
+        print(f'     {url}  [{pull_request.get("reason", "not yet reviewed")}]')
+    print(f'{len(urls)} pull request(s) awaiting review.')
+    if not urls or args.list:
+        return 0
+    fish = shutil.which('fish')
+    if not fish:
+        raise InboxError('Fish is required to load the existing rearview function.')
+    if args.dry_run:
+        for url in urls:
+            print(review_command(url, fish))
+        return 0
+    if args.all:
+        selected = urls
+    elif sys.stdin.isatty():
+        while True:
+            try:
+                rows = select_rows(input('Launch rows (e.g. 1 3), all, or Enter to quit: '), len(urls))
+                selected = [urls[row] for row in rows]
+                break
+            except InboxError as error:
+                print(error, file=sys.stderr)
+    else:
+        return 0
+    if selected:
+        if not shutil.which('osascript'):
+            raise InboxError('osascript is required. Run this launcher on macOS.')
+        launch(selected, fish, Path(__file__).resolve().parent)
+        print(f'Opened {len(selected)} review tab(s).')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError:
+        sys.exit('GitHub search failed. Check gh authentication, repository access, and network access.')
+    except (InboxError, OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit(str(error))
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(130)
