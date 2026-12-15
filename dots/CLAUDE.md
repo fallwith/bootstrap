@@ -305,6 +305,9 @@ and the receiving session will defend it rather than question it.
   silently returned zero matches on a ~29,000-line `db/structure.sql`
   where `grep -nE` found three. When a negative would change a
   conclusion, confirm with a second tool.
+- **A paged read is incomplete until its cursor runs out** --
+  `hasNextPage`, `next_cursor`, `next_offset`. A document read once
+  stopped 13 lines short, and completeness was claimed anyway.
 
 ### Commits
 - **Record what changed, not what was debated.** No "Design note: I
@@ -483,6 +486,8 @@ compliance.
   existing file fails while the next command still runs, against the STALE
   file -- so a re-run can "prove" two things identical that are not.
   Deciding per-redirect whether the file exists is what fails.
+  This is zsh syntax: inside `fish -c`, `>|` is a syntax error, and
+  fish's plain `>` already overwrites.
 
 ### Selecting a language version
 
