@@ -93,11 +93,12 @@ Use it while verifying lane findings so an author explanation, prior reviewer
 report, or bot finding is addressed rather than ignored. Record each
 duplicate's finding number, thread URL, and reason in the plan.
 
-For every verified duplicate, draft a short concurrence reply by default.
-Address the draft to the existing thread.
-Use one or two sentences: acknowledge agreement, then state the specific
-mechanism or impact independently verified in this review.
-For example: `+1, we concur. <Verified mechanism or impact>.`
+Do not draft concurrence replies by default.
+Reply only with substantive new information or explicit requested concurrence.
+Independent confirmation of an existing mechanism or impact is insufficient.
+Apply the skill's duplicate-only stand-down rule before preparing publication.
+When a reply qualifies, address it to the existing thread.
+Use one or two sentences stating the new evidence, answer, or disposition.
 Preserve uncertainty; do not claim runtime confirmation from code inspection.
 Use first-person plural and append
 `-- <agent> & <configured-user-attribution>`.

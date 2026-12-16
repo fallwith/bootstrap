@@ -17,6 +17,7 @@ publish the selected items in one run.
 The request to review authorizes every read-only review step and Rearview-owned
 local artifact. It does not authorize posting. Work autonomously through the
 publication preview, then require one explicit publication decision.
+Apply the duplicate-only stand-down rule before preparing a publication.
 
 Use the wrapper-provided public user attribution label. Use the active agent's
 public product name for agent attribution. Never infer either label.
@@ -219,8 +220,9 @@ independent review work finishes, build a lineage brief from GitHub containing:
 Keep the lineage brief out of independent review passes, including the cold
 pass. Apply it during reconciliation. Do not relitigate settled decisions
 without new evidence. Suppress new threads for semantic duplicates from every
-reviewer, not only Rearview. Draft concurrence replies for verified duplicates
-as described in the rich GitHub review reference.
+reviewer, not only Rearview. Reply to verified duplicates only when adding
+substantive information or when explicitly requested.
+Follow the rich GitHub review reference.
 When a finding extends an earlier thread, say so.
 When new evidence changes Rearview's position, explain the change.
 Preserve established
@@ -416,8 +418,9 @@ pull request.
    lane output using the lineage brief. Run `discussion-recheck`. If it reports
    changes, read only the delta file completely. Classify
    semantic duplicates and revise findings whose premises the discussion
-   disproves. Remove each consumed delta with `discussion-cleanup`. Mark
-   `reconciliation` immediately before normalization.
+   disproves. Remove each consumed delta with `discussion-cleanup`. Apply
+   the duplicate-only stand-down rule below before normalization. Otherwise,
+   mark `reconciliation` immediately before normalization.
 8. Initialize the normalized sidecar from the fetched local diff. This derives
    file counts, line counts, changed files, and changed ranges:
 
@@ -543,6 +546,35 @@ pull request.
     removes exact manifest-owned files and refuses unknown entries.
 18. Remove the retained discussion snapshot and any remaining delta with
     `discussion-cleanup` after verified publication or abandonment.
+
+## Duplicate-only Stand-down
+
+After reconciliation, check whether publication adds substantive information.
+Stand down when every actionable finding already has an applicable thread
+and there is nothing substantive to add. This applies across all reviewers,
+even when this account has never reviewed the PR.
+An empty findings list alone does not trigger this rule.
+A clean first review can still proceed.
+
+Compare existing threads with author replies and subsequent commits.
+Use reviewed commit IDs and actual changes, not timestamps alone.
+Report whether the author responded and whether changes address earlier asks.
+Label an unavailable or rewritten commit comparison as unverified.
+A newer head alone does not justify another reply.
+Neither does independently confirming the same mechanism or impact.
+
+Substantive additions include a new actionable finding, an unanswered author
+question, material new evidence, or a changed finding disposition.
+An explicit request for concurrence or a fresh review decision also qualifies.
+A generic request to review the PR does not override this rule.
+An acknowledgment or unrelated commit alone does not qualify.
+
+Before standing down, confirm GitHub still has the reviewed head.
+If the head advanced, review the new head before deciding.
+Report the stand-down locally with links to the existing threads.
+Do not draft concurrence replies, propose another review event, or open a
+publication gate. Abandon any prepared publication run with `cleanup`.
+Remove retained discussion artifacts with `discussion-cleanup`.
 
 ## Review Event
 
