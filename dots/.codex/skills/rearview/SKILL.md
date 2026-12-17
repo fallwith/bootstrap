@@ -49,6 +49,19 @@ Use the resolved `owner/repository` value throughout the workflow. Require the
 sidecar repository to equal it. Never let a sidecar redirect the review to a
 different repository.
 
+## Tool use
+
+Budget batched reads against the tool's combined output limit,
+not just each command's limit.
+Read large required documents in bounded sections and track completed sections.
+If output truncates, retrieve only the missing sections.
+
+Set `workdir` explicitly for repository commands,
+especially when switching between the reviewed repository and companions.
+
+Reuse instructions already read completely during the session.
+Reread only when their contents may have changed.
+
 ## Invocation
 
 Require one positive PR number. Use the thorough adaptive mode by default.

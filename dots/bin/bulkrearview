@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -27,11 +28,16 @@ REVIEW_QUERY = '''query($owner: String!, $name: String!, $number: Int!, $before:
     }
 }'''
 APPLE_SCRIPT = '''on run argv
+    set launchTty to item 2 of argv
     tell application "Ghostty"
         activate
+        if launchTty is not "" then
+            set launchTerminals to terminals whose tty is launchTty
+            if (count of launchTerminals) > 0 then focus (item 1 of launchTerminals)
+        end if
         set win to missing value
         if (count of windows) > 0 then set win to front window
-        repeat with i from 2 to (count of argv) by 2
+        repeat with i from 3 to (count of argv) by 2
             set cfg to new surface configuration
             set initial working directory of cfg to item 1 of argv
             set command of cfg to item i of argv
@@ -174,7 +180,11 @@ def select_rows(selection, count):
 
 
 def launch(urls, fish, directory):
-    arguments = ['osascript', '-', str(directory)]
+    try:
+        launch_tty = os.ttyname(sys.stdin.fileno())
+    except (OSError, ValueError):
+        launch_tty = ''
+    arguments = ['osascript', '-', str(directory), launch_tty]
     for url in urls:
         repository, number = review_identity(url)
         arguments.extend([review_command(url, fish), f'{repository} #{number}'])
