@@ -93,10 +93,12 @@ Use it while verifying lane findings so an author explanation, prior reviewer
 report, or bot finding is addressed rather than ignored. Record each
 duplicate's finding number, thread URL, and reason in the plan.
 
-Do not draft concurrence replies by default.
-Reply only with substantive new information or explicit requested concurrence.
-Independent confirmation of an existing mechanism or impact is insufficient.
-Apply the skill's duplicate-only stand-down rule before preparing publication.
+Apply the skill's Duplicate Findings and Repeated Runs rule.
+An initial concurrence package may acknowledge duplicated human feedback.
+After that package, independent confirmation of the same mechanism or impact
+is insufficient: follow-ups require new relevant author feedback or commits.
+Bot-only feedback without an effective human decision still receives the
+requested co-signed review, with findings linked as duplicates.
 When a reply qualifies, address it to the existing thread.
 Use one or two sentences stating the new evidence, answer, or disposition.
 Preserve uncertainty; do not claim runtime confirmation from code inspection.
@@ -115,13 +117,15 @@ For an issue comment or review body, the publisher creates a top-level
 [issue comment](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment)
 with a link to the target. That generated preamble appears in the preview too.
 
-At the publication gate, offer **Publish all**, **Review only**, or **Edit**.
+At the publication gate for a review with replies, offer **Publish all**,
+**Review only**, or **Edit**. For replies-only packages offer **Publish all**,
+**Edit**, or **Stop**.
 `Publish` and `Publish all` authorize the review and every previewed reply.
 `Review only` authorizes the review and explicitly excludes every reply.
 Both publication aliases also work when there are no replies.
 Publish the selected package without another inclusion question.
-The exact response `Approve instead` means `Publish all` for any proposed event,
-with the revised review event set to `APPROVE`.
+The exact response `Approve instead` means `Publish all` for any package,
+with `publish_review: true` and the revised review event set to `APPROVE`.
 Recast blocking comments as suggestions without changing facts or severity.
 Use an encouraging, upbeat tone.
 Prepare the revised plan and digest without presenting another preview.
@@ -138,6 +142,80 @@ change, then remove it with `discussion-cleanup`. This catches threads added
 during the review or approval pause without rereading unchanged prose. If a
 new comment changes a finding or classification, regenerate the preview and
 request approval again.
+
+## Replies-only Packages and Durable Response History
+
+Set `publication_plan.publish_review` to `false` for a replies-only package.
+The field defaults to true for existing plans. A replies-only plan requires
+at least one tracked reply, no inline comments, and null review overrides.
+Findings still need comments or verified duplicate classifications as usual.
+No review POST is sent, including a COMMENT event. Preview and digest include
+every reply and its machine-readable marker. Publish and Publish all send
+all replies; Review only is invalid. Stop abandons the package.
+Approve instead requires a regenerated plan with `publish_review: true` and
+`event_override: "APPROVE"`, preserving every previewed reply body and target.
+
+After reading the complete snapshot, obtain classification and history:
+
+```sh
+python3 <skill-dir>/scripts/rearview_workflow.py response-state \
+  --snapshot <discussion-snapshot> --agent <agent> \
+  --user-attribution <user-label> \
+  --duplicate-thread <existing-thread-url>
+```
+
+Repeat `--duplicate-thread` for each duplicate. The output includes an
+`initial_action` of `review`, `replies`, or `silent`, current author-comment
+versions, and prior owned response records. This does not determine whether
+a new comment or commit is relevant; verify that against the earlier finding.
+Do not send raw discussion text to another service for classification.
+
+Add `response` to every concurrence or duplicate follow-up reply:
+
+```json
+{
+  "thread_url": "https://github.com/ORG/REPO/pull/123#discussion_r456",
+  "body": "+1, we reviewed this path and agree with the finding.",
+  "response": {
+    "kind": "concurrence",
+    "head_commit": "FULL_REVIEWED_COMMIT",
+    "author_comments": {},
+    "evidence": [],
+    "reason": "The current implementation still has the reported behavior."
+  }
+}
+```
+
+Copy the complete `author_comments` map from `response-state`, even when some
+comments are unrelated. It records the baseline; it is not a claim of relevance.
+The helper stores only comment URLs and SHA256 body versions in this map.
+Initial concurrence has empty `evidence`. For `kind: "followup"`, name one or
+more new relevant evidence tokens:
+
+- `comment:<comment-or-review-url>:<sha256-body-version>` from the current map.
+- `commit:<full-immutable-sha>` for a commit in the reviewed head, not already
+  contained in a previously reviewed head for this thread.
+
+Explain relevance in `reason` and the substantive result in `body`.
+The helper verifies authorship, comment versions, ancestry, and prior use.
+The reviewer must verify semantic relevance and the claimed resolution.
+Unavailable ancestry or legacy history without a tracked baseline cannot
+establish new evidence and must be reconciled before an automatic follow-up.
+Comment edits count as new versions; unchanged text does not.
+
+The helper appends a versioned HTML marker before attribution. It binds the
+original thread, head, observed comments, evidence, and complete reply package.
+Do not hand-author that marker. Keep it in the exact preview and digest.
+An owned attributed reply without a valid marker still suppresses repeated
+initial concurrence. Markers from another account do not establish this
+reviewer's history. Changing the agent product name does not reset history
+for the same authenticated account and configured user attribution.
+
+Before each reply POST, recheck current GitHub history. Resume an interrupted
+package with the same digest and reply choice; already delivered replies are
+skipped. Rewording a response or changing its target does not create new evidence.
+These checks prevent repeated sequential runs; GitHub has no atomic conditional
+comment POST, so do not run concurrent publishers for the same PR and reviewer.
 
 ## Preview Artifact
 

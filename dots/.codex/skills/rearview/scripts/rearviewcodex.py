@@ -490,13 +490,16 @@ presenting another gate.
 
 The exact response `Approve instead` applies to every proposed event.
 It means Publish all with the review event overridden to `APPROVE`.
-Set the event to `APPROVE`.
+Set publish_review to true and the event to `APPROVE`.
 Recast blocking comments as suggestions or strong suggestions.
 Use an encouraging, upbeat tone without being patronizing or sympathetic.
 Extra replies belong in the same publication gate and exact preview.
 Publish and Publish all authorize the review and every reply in the exact preview.
 Do not ask another inclusion question after either response.
 Review only authorizes the review and explicitly excludes every reply.
+For a replies-only preview, Publish and Publish all send replies without a review.
+Review only is invalid for a replies-only package; Stop sends nothing.
+Approve instead adds an APPROVE review to a replies-only package.
 Approve instead authorizes the revised review and every previewed reply.
 Preserve every previewed reply body and target. Do not ask another inclusion question.
 Abandon the active run and prepare the revised APPROVE plan and digest before

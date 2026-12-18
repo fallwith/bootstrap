@@ -17,7 +17,7 @@ publish the selected items in one run.
 The request to review authorizes every read-only review step and Rearview-owned
 local artifact. It does not authorize posting. Work autonomously through the
 publication preview, then require one explicit publication decision.
-Apply the duplicate-only stand-down rule before preparing a publication.
+Apply the duplicate handling rule before preparing a publication.
 
 Use the wrapper-provided public user attribution label. Use the active agent's
 public product name for agent attribution. Never infer either label.
@@ -171,9 +171,11 @@ python3 <skill-dir>/scripts/rearview_workflow.py discussion-snapshot \
 ```
 
 The helper enumerates every page from all three GitHub surfaces. It compares
-each author login to the authenticated GitHub login in memory, stores only a
-`viewer_authored` boolean, and discards the logins. Raw bodies can still
-contain identities or other personal data. Apply privacy rules before invoking
+each author login to the authenticated GitHub login in memory.
+It stores `viewer_authored` and `author_is_pr_author` booleans, an
+`author_kind` classification, and effective review-decision status. It discards
+the logins. GitHub account type does not establish who wrote a comment.
+Raw bodies can still contain identities or other personal data. Apply privacy rules before invoking
 it. Retain the printed snapshot path through publication:
 
 - top-level issue comments from `/issues/<number>/comments`;
@@ -233,8 +235,8 @@ independent review work finishes, build a lineage brief from GitHub containing:
 Keep the lineage brief out of independent review passes, including the cold
 pass. Apply it during reconciliation. Do not relitigate settled decisions
 without new evidence. Suppress new threads for semantic duplicates from every
-reviewer, not only Rearview. Reply to verified duplicates only when adding
-substantive information or when explicitly requested.
+reviewer, not only Rearview. Apply Duplicate Findings and Repeated Runs below
+to initial concurrence and substantive follow-ups.
 Follow the rich GitHub review reference.
 When a finding extends an earlier thread, say so.
 When new evidence changes Rearview's position, explain the change.
@@ -432,7 +434,7 @@ pull request.
    changes, read only the delta file completely. Classify
    semantic duplicates and revise findings whose premises the discussion
    disproves. Remove each consumed delta with `discussion-cleanup`. Apply
-   the duplicate-only stand-down rule below before normalization. Otherwise,
+   the duplicate handling rule below before normalization. Otherwise,
    mark `reconciliation` immediately before normalization.
 8. Initialize the normalized sidecar from the fetched local diff. This derives
    file counts, line counts, changed files, and changed ranges:
@@ -499,7 +501,8 @@ pull request.
     handle, label it `unavailable`; never infer one.
     Preserve every existing gate detail and publication choice below the header.
 
-    When replies exist, offer **Publish all**, **Review only**, or **Edit**.
+    When a review and replies exist, offer **Publish all**, **Review only**, or **Edit**.
+    For replies-only packages offer **Publish all**, **Edit**, or **Stop**.
     `Publish` and `Publish all` authorize the review and every previewed reply.
     Do not ask another inclusion question after either response.
     `Review only` authorizes the review and explicitly skips every reply.
@@ -507,8 +510,8 @@ pull request.
     Ask only for that missing decision and post nothing yet.
     The user may also stop.
     With no replies, both publication aliases authorize the review alone.
-    With no inline comments or replies, bias toward stopping
-    so the user can approve in GitHub.
+    With no inline comments or replies, still offer the review decision when
+    bot-only feedback has not received an effective human review.
 13. Treat an unambiguous edit request at the gate as authorization to publish
     the revised review once reply inclusion is explicit. Abandon the active
     run, update the sidecar, prepare a new digest, and continue without a
@@ -520,7 +523,7 @@ pull request.
     For any proposed event, treat the exact complete response `Approve instead`
     as `Publish all` with this review override:
 
-    - Set the event override to `APPROVE`.
+    - Set `publish_review` to true and the event override to `APPROVE`.
     - Recast blocking comments as suggestions or strong suggestions without
       changing their supported facts or recorded severity.
     - Use an encouraging, upbeat tone without being patronizing or sympathetic.
@@ -560,34 +563,76 @@ pull request.
 18. Remove the retained discussion snapshot and any remaining delta with
     `discussion-cleanup` after verified publication or abandonment.
 
-## Duplicate-only Stand-down
+## Duplicate Findings and Repeated Runs
 
-After reconciliation, check whether publication adds substantive information.
-Stand down when every actionable finding already has an applicable thread
-and there is nothing substantive to add. This applies across all reviewers,
-even when this account has never reviewed the PR.
-An empty findings list alone does not trigger this rule.
-A clean first review can still proceed.
+Suppress duplicate findings, not a requested review decision.
+Use the complete GitHub discussion and independently verified current-head
+findings to choose the publication package:
 
-Compare existing threads with author replies and subsequent commits.
-Use reviewed commit IDs and actual changes, not timestamps alone.
-Report whether the author responded and whether changes address earlier asks.
-Label an unavailable or rewritten commit comparison as unverified.
-A newer head alone does not justify another reply.
-Neither does independently confirming the same mechanism or impact.
+- Bot-only duplicate feedback, with no effective human APPROVED or
+  CHANGES_REQUESTED review: prepare a co-signed review for publication.
+  Link duplicate findings to their existing threads; do not repeat them inline.
+- Duplicates of human feedback: propose one brief concurrence reply per
+  duplicated thread in a replies-only package, without a review event.
+- Bot-only duplicates with an effective human decision and no new substantive
+  information: stand down.
+- Mixed or unknown authorship: disclose it and prepare the requested review;
+  do not silently stand down. A GitHub User account can run automation.
+  Verify known automation from available evidence rather than its writing style.
 
-Substantive additions include a new actionable finding, an unanswered author
-question, material new evidence, or a changed finding disposition.
-An explicit request for concurrence or a fresh review decision also qualifies.
-A generic request to review the PR does not override this rule.
-An acknowledgment or unrelated commit alone does not qualify.
+A dismissed review is not an effective decision. Ignore bot review events
+when deciding whether a human has reviewed. Preserve finding severity and
+normal event selection. Explicit user instructions requesting a fresh review
+decision take precedence. A standing GitHub review request or repeated
+scheduler invocation is not a fresh instruction.
+
+After the first concurrence package, never add another generic concurrence
+on this PR for the same authenticated account and configured user attribution.
+This applies to different wording and newly encountered duplicate threads.
+It does not suppress a new actionable finding.
+Use GitHub as the durable source of truth, never local sidecars or run files.
+Recognize owned attributed replies without machine-readable markers
+conservatively; missing metadata does not authorize another acknowledgment.
+
+Run `response-state` on the retained discussion snapshot as described in
+[the rich GitHub review reference](references/rich-github-review.md).
+Its initial action is a classification aid, not permission to publish.
+Reconcile its result with known automation and explicit user instructions.
+
+Subsequent replies require new evidence relevant to the previous feedback:
+
+- A PR author comment addresses, disputes, explains, or asks about it.
+- A new PR commit changes the behavior, tests, or documentation it concerns.
+  Inspect the diff; a new SHA or a touched filename alone is insufficient.
+
+Unrelated commits or comments, bot updates, repeated requests, and independent
+confirmation of the same finding do not justify another reply.
+New heads still require a complete review. An unchanged head with no relevant
+new author feedback can stand down after the discussion pre-read.
+Relevant evidence warrants re-review, not an automatic response: reply only
+with a verified change of disposition, why an attempted fix still leaves the
+issue, or an answer to the author's question. Never treat "fixed" as proof.
+Bind each reply to the reviewed head and author-comment versions considered.
+The same evidence must not produce another reply on a later run.
+
+Use tracked responses and a replies-only plan as the reference specifies.
+The publisher checks prior owned replies and consumed evidence before posting.
+An interrupted approved package may resume only its missing replies.
+It must not become a second concurrence package.
+When legacy history or rewritten ancestry cannot establish new evidence,
+report the uncertainty and do not manufacture a follow-up.
+
+Keep all planned replies in the exact preview and normal publication gate.
+For replies-only packages offer Publish, Publish all, Edit, or Stop.
+Review only sends nothing and is rejected for that package.
+Approve instead explicitly changes it to a review plus every previewed reply;
+set `publish_review` to true before regenerating the APPROVE plan and digest.
 
 Before standing down, confirm GitHub still has the reviewed head.
-If the head advanced, review the new head before deciding.
-Report the stand-down locally with links to the existing threads.
-Do not draft concurrence replies, propose another review event, or open a
-publication gate. Abandon any prepared publication run with `cleanup`.
-Remove retained discussion artifacts with `discussion-cleanup`.
+If it advanced, review the new head before deciding.
+Report the stand-down locally with links to existing threads and the verified
+finding dispositions. Abandon any prepared run with `cleanup` and remove
+retained discussion artifacts with `discussion-cleanup`.
 
 ## Review Event
 

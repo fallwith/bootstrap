@@ -29,6 +29,7 @@ REVIEW_STATES = {
     "REQUEST_CHANGES": "CHANGES_REQUESTED",
 }
 PLAN_KEYS = {
+    "publish_review",
     "agent",
     "user_attribution",
     "event_override",
@@ -443,11 +444,12 @@ def validate_numbered_reason_entries(
 
 def validate_plan(data: Any, sidecar: dict[str, Any]) -> dict[str, Any]:
     require_type(data, dict, "plan")
-    required_plan_keys = PLAN_KEYS - {"review_body_override", "replies"}
+    required_plan_keys = PLAN_KEYS - {"review_body_override", "replies", "publish_review"}
     missing = sorted(required_plan_keys - data.keys())
     extra = sorted(data.keys() - PLAN_KEYS)
     if missing or extra:
         fail(f"plan keys differ: missing={missing}, extra={extra}")
+    require_type(data.get("publish_review", True), bool, "plan.publish_review")
     require_nonempty_string(data["agent"], "plan.agent")
     if "&" in data["agent"] or "--" in data["agent"]:
         fail("plan.agent must contain only the agent product name")
@@ -510,15 +512,24 @@ def validate_plan(data: Any, sidecar: dict[str, Any]) -> dict[str, Any]:
     for index, reply in enumerate(replies):
         label = f"plan.replies[{index}]"
         require_type(reply, dict, label)
-        require_exact_keys(reply, {"thread_url", "body"}, label)
+        require_exact_keys(reply, {"thread_url", "body"} | ({"response"} if "response" in reply else set()), label)
+        if "response" in reply:
+            validate_response(reply["response"], sidecar)
         reply_target(sidecar, reply)
         if reply["thread_url"] in targets:
             fail("plan.replies contains duplicate targets; combine the reply")
         targets.add(reply["thread_url"])
         require_nonempty_string(reply["body"], f"{label}.body")
+        if "<!-- rearview-response:" in reply["body"]:
+            fail("reply body must omit the generated response marker")
         if attribution in reply["body"] or f"--{data['agent']} & {data['user_attribution']}" in reply["body"]:
             fail(f"{label}.body must omit attribution; the helper appends it")
         validate_owned_prose(reply["body"], f"{label}.body")
+    if not data.get("publish_review", True):
+        if comments or not replies or data["event_override"] or review_body_override is not None:
+            fail("replies-only plans require replies, no inline comments, and no review overrides")
+        if any("response" not in reply for reply in replies):
+            fail("replies-only plans require tracked responses")
     if replies and data["discussion_check"] != "rechecked":
         fail("extra replies require a rechecked discussion")
 
@@ -597,6 +608,73 @@ def validate_plan(data: Any, sidecar: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def validate_response(response: Any, sidecar: dict[str, Any]) -> None:
+    require_type(response, dict, "reply.response")
+    require_exact_keys(response, {"kind", "head_commit", "author_comments", "evidence", "reason"}, "reply.response")
+    require_nonempty_string(response["kind"], "response.kind")
+    if response["kind"] not in {"concurrence", "followup"}:
+        fail("response kind must be concurrence or followup")
+    if response["head_commit"] != sidecar["head_commit"]:
+        fail("response head must equal the reviewed head")
+    require_type(response["author_comments"], dict, "response.author_comments")
+    for url, digest in response["author_comments"].items():
+        reply_target(sidecar, {"thread_url": url})
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            fail("author comment versions must be SHA256 hashes")
+    require_string_list(response["evidence"], "response.evidence")
+    if len(set(response["evidence"])) != len(response["evidence"]):
+        fail("response evidence must be unique")
+    for token in response["evidence"]:
+        if token.startswith("commit:") and re.fullmatch(r"commit:[a-f0-9]{40}", token):
+            continue
+        if token.startswith("comment:"):
+            url, separator, digest = token[8:].rpartition(":")
+            if separator and response["author_comments"].get(url) == digest:
+                continue
+        fail("response evidence must identify a commit or a versioned author comment")
+    if (response["kind"] == "followup") != bool(response["evidence"]):
+        fail("followup requires evidence; initial concurrence must not claim new evidence")
+    require_nonempty_string(response["reason"], "response.reason")
+    validate_owned_prose(response["reason"], "response.reason")
+
+
+def response_package(plan: dict[str, Any]) -> str:
+    # Stable across partial publication; changed prose or targets form a new package.
+    return submission_digest({"agent": plan["agent"], "user_attribution": plan["user_attribution"],
+                              "replies": plan.get("replies", [])})
+
+
+def response_marker(plan: dict[str, Any], reply: dict[str, Any]) -> str:
+    value = {"version": 1, "package": response_package(plan), "target": reply["thread_url"],
+             **reply["response"]}
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
+    return "<!-- rearview-response:" + encoded + " -->"
+
+
+def parsed_response(body: str) -> dict[str, Any] | None:
+    match = re.search(r"<!-- rearview-response:(.*?) -->", body)
+    if not match:
+        return None
+    try:
+        value = json.loads(match[1])
+        if not isinstance(value, dict) or value.get("version") != 1:
+            return None
+        if not isinstance(value.get("evidence"), list) or not isinstance(value.get("author_comments"), dict):
+            return None
+        if not all(isinstance(value.get(key), str) for key in ("package", "target", "head_commit", "kind")):
+            return None
+        if value["kind"] not in {"concurrence", "followup"}:
+            return None
+        if not all(isinstance(token, str) for token in value["evidence"]):
+            return None
+        if not all(isinstance(url, str) and isinstance(digest, str)
+                   for url, digest in value["author_comments"].items()):
+            return None
+        return value
+    except (ValueError, TypeError):
+        return None
+
+
 def decode_git_path(value: str) -> str:
     value = value.strip()
     if value.startswith('"'):
@@ -668,6 +746,8 @@ def validate_anchors(plan: dict[str, Any], diff_path: Path) -> None:
 
 
 def event_for(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
+    if not plan.get("publish_review", True):
+        return "NONE"
     if plan["event_override"] is not None:
         return plan["event_override"]
     severities = {finding["severity"] for finding in sidecar["findings"]}
@@ -724,11 +804,13 @@ def review_body(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
     return "Looks good."
 
 
-def submission(sidecar: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+def submission(sidecar: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any] | None:
     incomplete = [item["name"] for item in sidecar.get("review_evidence", {}).get("passes", [])
                   if item["status"] != "complete"]
     if incomplete:
         fail(f"cannot publish with incomplete method passes: {', '.join(incomplete)}")
+    if not plan.get("publish_review", True):
+        return None
     return {
         "commit_id": sidecar["head_commit"],
         "body": attributed(
@@ -769,6 +851,8 @@ def reply_target(sidecar: dict[str, Any], reply: dict[str, Any]) -> tuple[str, i
 
 def reply_body(plan: dict[str, Any], reply: dict[str, Any]) -> str:
     body = reply["body"]
+    if "response" in reply:
+        body += "\n\n" + response_marker(plan, reply)
     if "#discussion_r" not in reply["thread_url"]:
         body = f"In reply to [the existing review]({reply['thread_url']}):\n\n{body}"
     return attributed(body, plan["agent"], plan["user_attribution"])
@@ -807,7 +891,7 @@ def method_coverage_incomplete(sidecar: dict[str, Any]) -> bool:
 
 
 def preview_text(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
-    payload = submission(sidecar, plan)
+    payload = submission(sidecar, plan) or {"event": "No review event (replies only)", "body": "None.", "comments": []}
     lines = [
         f"# GitHub review preview for PR #{sidecar['pr_number']}",
         "",
@@ -841,8 +925,9 @@ def preview_text(sidecar: dict[str, Any], plan: dict[str, Any]) -> str:
     lines.extend(["## Extra replies - publication decision", ""])
     if plan.get("replies"):
         lines.extend([
-            "Choose **Publish** or **Publish all** (review and every reply), "
-            "**Review only** (skip every reply), or **Edit**.",
+            ("Choose **Publish** or **Publish all** (review and every reply), "
+             "**Review only** (skip every reply), or **Edit**.") if plan.get("publish_review", True)
+            else "Choose **Publish** or **Publish all** (replies only), **Edit**, or **Stop**.",
             "GitHub receives separate requests in one publishing run; partial failures are recoverable.", "",
         ])
         for index, reply in enumerate(plan["replies"], start=1):
@@ -1052,10 +1137,10 @@ def command_preview(args: argparse.Namespace) -> None:
     sidecar, plan = load_artifacts(args, require_diff=True)
     rendered = preview_text(sidecar, plan)
     write_text(args.output, rendered)
-    payload = submission(sidecar, plan)
+    submission(sidecar, plan)
     print(f"preview={args.output}")
-    print(f"event={payload['event']}")
-    print(f"comments={len(payload['comments'])}")
+    print(f"event={event_for(sidecar, plan)}")
+    print(f"comments={len(plan['comments'])}")
     print(f"digest={publication_digest(sidecar, plan)}")
 
 
@@ -1073,10 +1158,12 @@ def command_payload(args: argparse.Namespace) -> None:
     sidecar, plan = load_artifacts(args, require_diff=True)
     approved_preview(sidecar, plan, args.approved_preview)
     payload = submission(sidecar, plan)
+    if payload is None:
+        fail("replies-only packages have no review payload; use rearview_workflow publish")
     write_text(args.output, json.dumps(payload, ensure_ascii=True, indent=2) + "\n")
     print(f"payload={args.output}")
-    print(f"event={payload['event']}")
-    print(f"comments={len(payload['comments'])}")
+    print(f"event={event_for(sidecar, plan)}")
+    print(f"comments={len(plan['comments'])}")
     print(f"digest={publication_digest(sidecar, plan)}")
 
 
@@ -1141,10 +1228,18 @@ def validate_reply_target(sidecar: dict[str, Any], reply: dict[str, Any]) -> Non
 def exact_replies(sidecar: dict[str, Any], plan: dict[str, Any], reply: dict[str, Any]) -> list[dict[str, Any]]:
     kind, comment_id = reply_target(sidecar, reply)
     surface = "pulls" if kind == "discussion_r" else "issues"
+    projection = "[.[] | {body,html_url,in_reply_to_id}]"
+    if "response" in reply:
+        projection = "[.[] | {body,html_url,in_reply_to_id,author_login: .user.login}]"
     comments = paged_api(
-        f"repos/{sidecar['repo']}/{surface}/{sidecar['pr_number']}/comments",
-        "[.[] | {body,html_url,in_reply_to_id}]",
+        f"repos/{sidecar['repo']}/{surface}/{sidecar['pr_number']}/comments", projection,
     )
+    if "response" in reply:
+        identity = gh_json(["api", "user", "--jq", "{login: .login}"])
+        require_type(identity, dict, "authenticated account response")
+        viewer = identity.get("login")
+        require_nonempty_string(viewer, "authenticated account")
+        comments = [comment for comment in comments if comment.pop("author_login", None) == viewer]
     expected = reply_body(plan, reply)
     return [comment for comment in comments if comment.get("body") == expected
             and (kind != "discussion_r" or comment.get("in_reply_to_id") == comment_id)]
@@ -1156,6 +1251,8 @@ def posted_comment_key(comment: dict[str, Any]) -> tuple[Any, ...]:
 
 def exact_reviews(sidecar: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
     expected = submission(sidecar, plan)
+    if expected is None:
+        return []
     expected_state = REVIEW_STATES[expected["event"]]
     reviews = paged_api(f"repos/{sidecar['repo']}/pulls/{sidecar['pr_number']}/reviews")
     candidates = [
@@ -1261,6 +1358,8 @@ def command_verify_posted(args: argparse.Namespace) -> None:
     sidecar, plan = load_artifacts(args)
     approved_preview(sidecar, plan, args.approved_preview)
     validate_current_pr(sidecar)
+    if not plan.get("publish_review", True):
+        fail("replies-only packages require rearview_workflow verify")
     matches = exact_reviews(sidecar, plan)
     if len(matches) != 1:
         fail(f"expected one exact posted review, found {len(matches)}")

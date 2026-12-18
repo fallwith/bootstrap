@@ -115,6 +115,15 @@ Reply with a publication decision, a stop request, or unambiguous revisions.
 `Review only` authorizes the review and explicitly excludes every reply.
 Both publication aliases also work when there are no replies.
 
+Bot-only duplicate feedback without an effective human review decision still
+receives a co-signed review. Duplicated human feedback can receive one initial
+concurrence reply per thread, without submitting a review event.
+For that replies-only package, Publish and Publish all send the replies;
+Review only is invalid. Approve instead adds an APPROVE review to the package.
+Subsequent runs remain silent unless relevant author comments or commits
+justify a substantive follow-up. GitHub response markers preserve this history
+across runs; an outstanding review request alone does not trigger another reply.
+
 For any proposed event, the exact response `Approve instead`
 means `Publish all` with the event switched to `APPROVE`, recasts blockers as
 suggestions, applies an encouraging and upbeat tone, skips another preview, and

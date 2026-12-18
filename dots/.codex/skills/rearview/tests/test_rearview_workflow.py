@@ -107,6 +107,9 @@ def valid_plan() -> dict:
 
 class RearviewWorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
+        author = patch.object(rearview_workflow, "pull_request_author_login", return_value="author")
+        author.start()
+        self.addCleanup(author.stop)
         self.temporary_directory = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(self.temporary_directory.cleanup)
         self.root = Path(self.temporary_directory.name)

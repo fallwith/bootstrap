@@ -94,13 +94,13 @@ DISCUSSION_SNAPSHOT_VERSION = 1
 DISCUSSION_SURFACES = {
     "issue_comments": (
         "issues/{pr_number}/comments",
-        "[.[] | {id, body, html_url, created_at, updated_at, author_login: .user.login}]",
+        "[.[] | {id, body, html_url, created_at, updated_at, author_login: .user.login, author_kind: .user.type}]",
     ),
     "reviews": (
         "pulls/{pr_number}/reviews",
         (
             "[.[] | {id, body, html_url, state, commit_id, submitted_at, "
-            "author_login: .user.login}]"
+            "author_login: .user.login, author_kind: .user.type}]"
         ),
     ),
     "review_comments": (
@@ -108,7 +108,7 @@ DISCUSSION_SURFACES = {
         (
             "[.[] | {id, body, html_url, path, line, original_line, side, "
             "in_reply_to_id, commit_id, pull_request_review_id, created_at, "
-            "updated_at, author_login: .user.login}]"
+            "updated_at, author_login: .user.login, author_kind: .user.type}]"
         ),
     ),
 }
@@ -120,6 +120,9 @@ DISCUSSION_RECORD_KEYS = {
         "created_at",
         "updated_at",
         "viewer_authored",
+        "author_kind",
+        "author_is_pr_author",
+        "effective_decision",
     },
     "reviews": {
         "id",
@@ -129,6 +132,9 @@ DISCUSSION_RECORD_KEYS = {
         "commit_id",
         "submitted_at",
         "viewer_authored",
+        "author_kind",
+        "author_is_pr_author",
+        "effective_decision",
     },
     "review_comments": {
         "id",
@@ -144,6 +150,9 @@ DISCUSSION_RECORD_KEYS = {
         "created_at",
         "updated_at",
         "viewer_authored",
+        "author_kind",
+        "author_is_pr_author",
+        "effective_decision",
     },
 }
 
@@ -241,6 +250,12 @@ def validate_discussion_snapshot(value: Any) -> dict[str, Any]:
                 bool,
                 f"{label}.viewer_authored",
             )
+            review_submission.require_type(record.get("author_kind", "unknown"), str, f"{label}.author_kind")
+            if record.get("author_kind", "unknown") not in {"bot", "user", "unknown"}:
+                fail(f"{label}.author_kind must be bot, user, or unknown")
+            for flag in ("author_is_pr_author", "effective_decision"):
+                if flag in record:
+                    review_submission.require_type(record[flag], bool, f"{label}.{flag}")
             identifiers.append(record["id"])
         if identifiers != sorted(set(identifiers)):
             fail(f"discussion_snapshot.surfaces.{surface} must have unique sorted ids")
@@ -273,6 +288,7 @@ def fetch_discussion_surface(
     pr_number: int,
     surface: tuple[str, tuple[str, str]],
     viewer_login: str,
+    pr_author_login: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     name, (endpoint_template, jq_filter) = surface
     endpoint = f"repos/{repo}/{endpoint_template.format(pr_number=pr_number)}"
@@ -286,9 +302,20 @@ def fetch_discussion_surface(
         fail(f"cannot enumerate pull request {name.replace('_', ' ')}")
     records = paginated_json_arrays(result.stdout, name.replace("_", " "))
     review_submission.require_type(records, list, f"discussion.{name}")
+    latest_decisions = {}
+    for record in sorted(records, key=lambda item: item.get("id", -1)):
+        if name == "reviews" and record.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            latest_decisions[record.get("author_login")] = record.get("id")
     for index, record in enumerate(records):
         review_submission.require_type(record, dict, f"discussion.{name}[{index}]")
-        record["viewer_authored"] = record.pop("author_login", None) == viewer_login
+        login = record.pop("author_login", None)
+        record["viewer_authored"] = bool(login) and login == viewer_login
+        record["author_is_pr_author"] = bool(login) and login == pr_author_login
+        record["author_kind"] = {"Bot": "bot", "User": "user"}.get(record.get("author_kind"), "unknown")
+        record["effective_decision"] = (
+            bool(login) and record.get("id") == latest_decisions.get(login)
+            and record.get("state") in {"APPROVED", "CHANGES_REQUESTED"}
+        )
     return name, sorted(records, key=lambda record: record.get("id", -1))
 
 
@@ -304,12 +331,23 @@ def current_github_login() -> str:
     return result.stdout.strip()
 
 
+def pull_request_author_login(repo: str, pr_number: int) -> str:
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/pulls/{pr_number}", "--jq", ".user.login"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode or not result.stdout.strip() or result.stdout.strip() == "null":
+        fail("cannot resolve the PR author for discussion classification")
+    return result.stdout.strip()
+
+
 def fetch_discussion_snapshot(repo: str, pr_number: int) -> dict[str, Any]:
     if not review_submission.REPOSITORY.fullmatch(repo):
         fail("discussion repository must be an owner/repository name")
     if pr_number <= 0:
         fail("discussion pull request number must be positive")
     viewer_login = current_github_login()
+    pr_author_login = pull_request_author_login(repo, pr_number)
     with ThreadPoolExecutor(max_workers=len(DISCUSSION_SURFACES)) as executor:
         results = executor.map(
             lambda surface: fetch_discussion_surface(
@@ -317,6 +355,7 @@ def fetch_discussion_snapshot(repo: str, pr_number: int) -> dict[str, Any]:
                 pr_number,
                 surface,
                 viewer_login,
+                pr_author_login,
             ),
             DISCUSSION_SURFACES.items(),
         )
@@ -1133,10 +1172,11 @@ def preview_run(run_dir: Path) -> None:
     plan = load_plan(manifest, sidecar)
     approval_diff_path = validate_approval_diff(run_dir, manifest)
     review_submission.validate_anchors(plan, approval_diff_path)
+    if any("response" in reply for reply in plan.get("replies", [])):
+        validate_response_history(sidecar, plan, fetch_discussion_snapshot(sidecar["repo"], sidecar["pr_number"]))
     rendered = review_submission.preview_text(sidecar, plan)
     preview_path = run_path(manifest["preview_path"], "manifest.preview_path")
     review_submission.write_text(preview_path, rendered)
-    payload = review_submission.submission(sidecar, plan)
     manifest.update(
         {
             "stage": "previewed",
@@ -1152,8 +1192,8 @@ def preview_run(run_dir: Path) -> None:
     )
     write_manifest(run_dir, manifest)
     print(f"preview={preview_path}")
-    print(f"event={payload['event']}")
-    print(f"comments={len(payload['comments'])}")
+    print(f"event={review_submission.event_for(sidecar, plan)}")
+    print(f"comments={len(plan['comments'])}")
     print(f"extra_replies={len(plan.get('replies', []))}")
     print(f"digest={manifest['submission_digest']}")
     print(f"preview_seconds={manifest['timings']['preview_seconds']}")
@@ -1421,6 +1461,107 @@ def post_reply(sidecar: dict[str, Any], reply: dict[str, Any], payload_path: Pat
     return post_payload(review_submission.reply_endpoint(sidecar, reply), payload_path)
 
 
+def discussion_records(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    return [record for records in snapshot['surfaces'].values() for record in records]
+
+
+def author_comment_versions(snapshot: dict[str, Any]) -> dict[str, str]:
+    return {record['html_url']: sha256_text(record['body']) for record in discussion_records(snapshot)
+            if record.get('author_is_pr_author') and not review_submission.parsed_response(record['body'])}
+
+
+def owned_responses(snapshot: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
+    attribution = re.compile(r"(?:^|\n)-- [^\n]+ & " + re.escape(plan["user_attribution"]) + r"\Z")
+    return [record for record in discussion_records(snapshot)
+            if record.get("viewer_authored") and attribution.search(record["body"].rstrip())]
+
+
+def duplicate_action(snapshot: dict[str, Any], plan: dict[str, Any], targets: list[str]) -> str:
+    if owned_responses(snapshot, plan):
+        return 'silent'
+    records = {record['html_url']: record for record in discussion_records(snapshot)}
+    kinds = {records.get(target, {}).get('author_kind', 'unknown') for target in targets}
+    human_decision = any(record.get('author_kind') == 'user' and record.get('effective_decision')
+                         for record in snapshot['surfaces']['reviews'])
+    if kinds == {'bot'}:
+        return 'silent' if human_decision else 'review'
+    if kinds == {'user'}:
+        return 'replies'
+    # Unknown or mixed authorship must not silently suppress the requested review.
+    return 'review'
+
+
+def commit_is_ancestor(commit: str, head: str) -> bool:
+    result = subprocess.run(['git', 'merge-base', '--is-ancestor', commit, head],
+                            capture_output=True, text=True, check=False)
+    if result.returncode not in (0, 1):
+        fail('cannot establish response commit ancestry; retain the coverage gap')
+    return result.returncode == 0
+
+
+def validate_response_history(sidecar: dict[str, Any], plan: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    owned = owned_responses(snapshot, plan)
+    history = [review_submission.parsed_response(record['body']) for record in owned]
+    observed = author_comment_versions(snapshot)
+    package = review_submission.response_package(plan)
+    for reply in plan.get('replies', []):
+        response = reply.get('response')
+        if response is None:
+            continue
+        review_submission.validate_response(response, sidecar)
+        # Exact replies are already delivered, including after a partial failure.
+        if any(record['body'] == review_submission.reply_body(plan, reply) for record in owned):
+            continue
+        if response['author_comments'] != observed:
+            fail('author discussion changed; re-review and prepare a new preview')
+        foreign = [item for item in history if item is None or item['package'] != package]
+        if response['kind'] == 'concurrence':
+            if foreign:
+                fail('prior concurrence or attributed response exists; do not repeat concurrence')
+            continue
+        previous = [item for item in foreign if item and item['target'] == reply['thread_url']]
+        if not previous:
+            fail('followup requires a prior tracked response on this thread; legacy history needs reconciliation')
+        consumed = {token for item in previous for token in item['evidence']}
+        consumed.update('comment:' + url + ':' + digest
+                        for item in previous for url, digest in item['author_comments'].items())
+        for token in response['evidence']:
+            if token in consumed:
+                fail('followup requires new evidence; this evidence was already considered')
+            if token.startswith('comment:'):
+                url, _, digest = token[8:].rpartition(':')
+                if observed.get(url) != digest:
+                    fail('followup evidence is not a current PR author comment')
+            else:
+                commit = token[7:]
+                if not commit_is_ancestor(commit, sidecar['head_commit']):
+                    fail('followup commit is not part of the reviewed head')
+                if any(commit_is_ancestor(commit, item['head_commit']) for item in previous):
+                    fail('followup requires new evidence; commit was already reviewed')
+                changed = subprocess.run(
+                    ['git', 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-m', commit],
+                    capture_output=True, text=True, check=False,
+                )
+                if changed.returncode or not changed.stdout.strip():
+                    fail('followup commit has no verifiable changes')
+
+
+def command_response_state(args: argparse.Namespace) -> None:
+    snapshot = validate_discussion_snapshot(review_submission.load_json(args.snapshot))
+    plan = {'agent': args.agent, 'user_attribution': args.user_attribution}
+    for target in args.duplicate_thread:
+        pr_url = f"https://github.com/{snapshot['repo']}/pull/{snapshot['pr_number']}"
+        review_submission.reply_target({"pr_url": pr_url}, {"thread_url": target})
+    owned = owned_responses(snapshot, plan)
+    result = {
+        'initial_action': duplicate_action(snapshot, plan, args.duplicate_thread),
+        'author_comments': author_comment_versions(snapshot),
+        'prior_responses': [{'url': record['html_url'], 'response': review_submission.parsed_response(record['body'])}
+                            for record in owned],
+    }
+    print(json.dumps(result, indent=2, sort_keys=True))
+
+
 def publication_choice(run_dir: Path, manifest: dict[str, Any]) -> str | None:
     path = run_dir / "publication.json"
     if not path.exists():
@@ -1450,6 +1591,8 @@ def publish_replies(run_dir: Path, sidecar: dict[str, Any], plan: dict[str, Any]
         matches = review_submission.exact_replies(sidecar, plan, reply)
         if matches:
             continue
+        if "response" in reply:
+            validate_response_history(sidecar, plan, fetch_discussion_snapshot(sidecar["repo"], sidecar["pr_number"]))
         payload_path = run_dir / "reply-payload.json"
         write_json(payload_path, {"body": review_submission.reply_body(plan, reply)})
         result = post_reply(sidecar, reply, payload_path)
@@ -1492,6 +1635,8 @@ def publish_run(
     if previous_choice is not None and reply_decision != previous_choice:
         fail("reply decision changed during publication; keep the recorded choice for recovery")
     replies = selected_replies(plan, reply_decision)
+    if not plan.get("publish_review", True) and not replies:
+        fail("replies-only package requires Publish or Publish all; Review only sends nothing")
     repository_root = run_path(manifest["repository_root"], "manifest.repository_root")
     with working_directory(repository_root):
         review_submission.validate_current_pr(sidecar)
@@ -1499,6 +1644,8 @@ def publish_run(
             fail("an exact review already exists; run verify instead")
         for reply in replies:
             review_submission.validate_reply_target(sidecar, reply)
+        if any("response" in reply for reply in replies):
+            validate_response_history(sidecar, plan, fetch_discussion_snapshot(sidecar["repo"], sidecar["pr_number"]))
         if manifest["diff_source"] == "local":
             fetch_base_branch(sidecar["base_branch"])
             posting_diff = fetch_local_combined_diff(sidecar)
@@ -1513,7 +1660,8 @@ def publish_run(
 
     payload = review_submission.submission(sidecar, plan)
     payload_path = run_dir / "payload.json"
-    write_json(payload_path, payload)
+    if payload is not None:
+        write_json(payload_path, payload)
     write_manifest(run_dir, manifest)
 
     with working_directory(repository_root):
@@ -1525,18 +1673,19 @@ def publish_run(
             write_json(run_dir / "publication.json", {
                 "submission_digest": approved_digest, "replies": reply_decision,
             })
-        if not existing:
+        if payload is not None and not existing:
             result = post_review(sidecar, payload_path)
             if result != 0:
                 if review_submission.exact_reviews(sidecar, plan):
                     fail("GitHub POST was unclear and an exact review exists; run verify before resuming")
                 fail("GitHub POST failed and no exact review exists; recheck before retrying")
-        if replies:
+        if replies and payload is not None:
             verify_posted(
                 run_path(manifest["sidecar_path"], "manifest.sidecar_path"),
                 run_path(manifest["plan_path"], "manifest.plan_path"),
                 run_path(manifest["preview_path"], "manifest.preview_path"),
             )
+        if replies:
             publish_replies(run_dir, sidecar, plan, replies)
 
     verify_run(run_dir)
@@ -1549,15 +1698,20 @@ def verify_run(run_dir: Path) -> None:
     replies = selected_replies(plan, publication_choice(run_dir, manifest))
     repository_root = run_path(manifest["repository_root"], "manifest.repository_root")
     with working_directory(repository_root):
-        verify_posted(
-            run_path(manifest["sidecar_path"], "manifest.sidecar_path"),
-            run_path(manifest["plan_path"], "manifest.plan_path"),
-            run_path(manifest["preview_path"], "manifest.preview_path"),
-        )
+        if plan.get("publish_review", True):
+            verify_posted(
+                run_path(manifest["sidecar_path"], "manifest.sidecar_path"),
+                run_path(manifest["plan_path"], "manifest.plan_path"),
+                run_path(manifest["preview_path"], "manifest.preview_path"),
+            )
+        else:
+            review_submission.validate_current_pr(sidecar)
+            if not replies:
+                fail("replies-only package has no publication decision; publish it before verification")
         for reply in replies:
             matches = review_submission.exact_replies(sidecar, plan, reply)
             if not matches:
-                fail("review exists but a selected reply is missing; resume publish with the same digest and choice")
+                fail("a selected reply is missing; resume publish with the same digest and choice")
             print(f"reply_url={matches[0]['html_url']}")
     print(f"replies_verified={len(replies)}")
     print(f"replies_skipped={len(plan.get('replies', [])) - len(replies)}")
@@ -1733,6 +1887,15 @@ def parser() -> argparse.ArgumentParser:
             diff_source=args.diff_source,
         )
     )
+
+    response_state = commands.add_parser(
+        "response-state", help="derive duplicate response history from GitHub snapshot",
+    )
+    response_state.add_argument("--snapshot", required=True, type=path_argument)
+    response_state.add_argument("--agent", required=True)
+    response_state.add_argument("--user-attribution", required=True)
+    response_state.add_argument("--duplicate-thread", action="append", required=True)
+    response_state.set_defaults(handler=command_response_state)
 
     publish = commands.add_parser("publish", help="post one explicitly approved review")
     publish.add_argument("--run-dir", required=True, type=path_argument)
