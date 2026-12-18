@@ -40,13 +40,19 @@ well as personal data. When in doubt, do less.
     block.
   - Prefer aggregates (`count`, `group by` over enums/timestamps): they
     answer most questions and structurally cannot leak row PII.
-  - User-level identifiers (user UUIDs, actor ids, emails, phones,
-    names, payment details) are PII. Customer/org identifiers are not
+  - User-level identifiers of the product's users (user UUIDs, actor
+    ids, emails, phones, names, payment details) are PII. Customer/org identifiers are not
     personal PII but are still identifiers -- group by them, never dump
     lists of them.
 - **Scope every query and every read to non-PII fields before running
   it.** Do not run a command and then hope the output is clean; never
   pull a whole record "just to look."
+- **Coworker identity is its own category.** Coworkers' names, handles
+  and emails in work tools -- Slack authors, Linear assignees, `@mentions`
+  -- are not customer PII. How freely to read them depends on your org's
+  data-retention arrangements; a private rule may allow it. Even then, do
+  not copy them into shared artifacts unless the text needs them.
+  Customer, end-user and financial data stay zero tolerance.
 - If a task seems to require PII, stop and say so -- propose a PII-free
   alternative (aggregate, hashed/derived signal, or a check I run
   locally without sharing the output).
