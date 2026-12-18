@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 
-QUERY = 'is:pr -state:closed -state:merged archived:false'
+QUERY = 'is:pr -state:closed -state:merged archived:false -author:@me'
 PR_URL = re.compile(r'https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)')
 REVIEW_QUERY = '''query($owner: String!, $name: String!, $number: Int!, $before: String) {
     repository(owner: $owner, name: $name) {
