@@ -102,6 +102,9 @@ and test naming stay in `~/CLAUDE.md`, since they apply before any
   and verify it is -- matching-only data proves nothing about filtering.
 - **Assert on specific records, not counts.** `include(expected_record)`
   over `results.size`; counts break under parallel test runs.
+- **Assert rendered output exactly.** User-visible text, dates and amounts
+  get an `eq` against the expected value. `start_with`, `include`, `match`
+  and `not_to be_nil` pass straight through a format regression.
 - **Be cautious with `let_it_be`** -- records survive across examples but
   `DatabaseCleaner` truncation can delete them between examples. Use
   `let!` when the cleaning strategy needs per-example setup.

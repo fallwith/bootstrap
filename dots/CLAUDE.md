@@ -81,6 +81,8 @@ Apply its guidance alongside the repository's own instructions.
   exercise, so optimize for clear, well-organized source material rather
   than paste-ready output. Don't treat my adopting your wording as the
   goal.
+- **Never calibrate my style from text an earlier agent session wrote.**
+  Check authorship first; my own messages and drafts are the signal.
 
 ### Use the vocabulary that already exists
 
@@ -201,6 +203,11 @@ investigation -- that spends my time on a decision I was never offered.
   **Never propose a phased, coordinated, or timing-sensitive rollout
   unprompted; escalate instead.** If a change appears to need one, that
   is evidence the change is wrong, not that the rollout is clever.
+- **A comment saying a ticket will replace this seam is a check, not
+  background.** Before building on the old form, look for that ticket's
+  change on the integration branch, not just at your fork point.
+- **Plans for non-trivial work end with a refinement loop**: `/simplify`
+  until a pass finds nothing, tests green, then the repo's review loop.
 
 ### A queued job's signature is a wire format
 Not Sidekiq-specific: it holds for DelayedJob, Celery, SQS consumers,
@@ -293,6 +300,13 @@ and the receiving session will defend it rather than question it.
   branch.** Work arriving after the review has been examined by nothing
   -- re-run the review on the delta. If most of a branch was written
   after its last review pass, the branch is effectively unreviewed.
+- **After mutation testing, verify the restore as its own step.**
+  `git diff --stat -- <path>` must come back empty. Restores have
+  silently no-op'd (interactive `cp`, noclobber). Never `git checkout --`
+  a file that holds uncommitted work.
+- **When a change redefines a predicate, list the paths that do NOT call
+  it.** That is where the old assumption survives. Pin the new rule with
+  one spec written from the product rule, not from the implementation.
 
 ### Verify against the real consumer, not the stated cause
 - **A fix built on a ticket's stated root cause, proven only by mocked
@@ -478,6 +492,10 @@ compliance.
 
 ## Claude Code Bash Tool
 
+- **Cleanup deletes only what you created, by name.** Never `rm -rf` a
+  shared parent directory: list it first and confirm every entry is
+  yours from this session. Give test artifacts a unique prefix so they
+  are targetable.
 - **The `Bash` tool runs `/bin/zsh`, not bash.** No `declare -A` or
   `${!arr[@]}`. zsh does NOT word-split unquoted variables: `for x in
   $var` iterates once over the whole string. For list iteration use
@@ -516,9 +534,10 @@ that exits immediately.
 
 ## Ruby
 
-General Ruby style, Rails database and testing rules are a
-path-scoped rule, `~/.claude/rules/ruby.md`, which loads when a Ruby
-file is read or written. What follows applies before that.
+General Ruby style, Rails database and testing rules are in
+`~/.claude/rules/ruby.md`. Before writing Ruby, read that file unless
+its contents are already in context: Bash access to a `.rb` file does
+not reliably load it. What follows applies before that.
 
 ### Rails Console Snippet Format
 - Wrap multi-line chains in parentheses: IRB treats a leading `.` as a
@@ -527,6 +546,8 @@ file is read or written. What follows applies before that.
 - **A snippet that retrieves data must print or assign the result** --
   `(...);nil` alone silently discards it. `pp` preferred. Side-effect-
   only snippets need neither.
+- No `assert`/`refute`: they are Minitest and not loaded in a console.
+  Use `raise ... unless` or a labelled `pp`.
 
 ```ruby
 pp(User.joins(:posts)
